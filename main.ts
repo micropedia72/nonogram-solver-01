@@ -419,6 +419,47 @@ function fullProbe(puzzle, grid, budget) {
   return 'stuck';
 }
 
+// The unknown cell to branch on: the first unknown cell of the line with the
+// fewest unknown cells (rows and columns both considered).
+function branchCell(puzzle, grid) {
+  const { width: W, height: H } = puzzle;
+  let best = -1;
+  let bestCount = Infinity;
+  for (let y = 0; y < H; y++) {
+    let n = 0, first = -1;
+    for (let x = 0; x < W; x++) if (grid[y * W + x] === UNKNOWN) { n++; if (first < 0) first = y * W + x; }
+    if (n > 0 && n < bestCount) { bestCount = n; best = first; }
+  }
+  for (let x = 0; x < W; x++) {
+    let n = 0, first = -1;
+    for (let y = 0; y < H; y++) if (grid[y * W + x] === UNKNOWN) { n++; if (first < 0) first = y * W + x; }
+    if (n > 0 && n < bestCount) { bestCount = n; best = first; }
+  }
+  return best;
+}
+
+// DFS with pass-based probing at every node: settle the grid with fullProbe
+// (line solving + probing passes), then branch on one cell. Each node's probe
+// re-tries every unknown cell, but a trial on an already-settled grid is cheap
+// (local propagation only), so a node costs a few thousand line solves and the
+// probing cascade collapses the tree that plain placement DFS thrashes in.
+function dfs4(puzzle, grid, budget, depth) {
+  const st = fullProbe(puzzle, grid, budget);
+  if (st === 'contradiction') return null;
+  if (st === 'solved') return grid;
+  if (work > budget) return null;
+  const cell = branchCell(puzzle, grid);
+  if (cell < 0) return null;
+  for (const value of [FILLED, EMPTY]) {
+    const g = grid.slice();
+    g[cell] = value;
+    const r = dfs4(puzzle, g, budget, depth + 1);
+    if (r) return r;
+    if (work > budget) return null;
+  }
+  return null;
+}
+
 function applyPlacement(grid, puzzle, branch, starts) {
   const { width: W } = puzzle;
   const clue = branch.isRow ? puzzle.rows[branch.index] : puzzle.cols[branch.index];
@@ -482,15 +523,15 @@ function dfs(puzzle, grid, budget, depth) {
 
 function solvePuzzle(puzzle, budget) {
   const grid = new Int8Array(puzzle.width * puzzle.height);
-  // Full probing at the root collapses the medium puzzles (i005: ~1870
-  // unknowns -> ~26) where line solving alone stalls. On the big puzzles
-  // (60-70 a side) a probe pass spends ~40k work and moves almost nothing,
-  // so it is skipped there and the whole budget goes to DFS.
   if (puzzle.width * puzzle.height <= 2500) {
-    const pr = fullProbe(puzzle, grid, budget);
-    if (pr === 'solved') return grid;
-    if (pr === 'contradiction') return grid;
+    // Mediums and smalls: DFS with probing at every node. The first dfs4
+    // call settles the root (line solving + probing passes), so no separate
+    // root probe is needed.
+    const solved = dfs4(puzzle, grid, budget, 0);
+    return solved ?? grid;
   }
+  // Big puzzles (60-70 a side): probing moves almost nothing, so the whole
+  // budget goes to placement DFS (unchanged from v1).
   const solved = dfs(puzzle, grid, budget, 0);
   return solved ?? grid;
 }
@@ -529,8 +570,8 @@ function gridText(puzzle, grid) {
 function puzzleBudget(puzzle) {
   const cells = puzzle.width * puzzle.height;
   if (cells <= 900) return 10000;
-  if (cells <= 2500) return 100000;
-  return 80000;
+  if (cells <= 2500) return 250000;
+  return 25000;
 }
 
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
